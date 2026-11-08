@@ -24,7 +24,9 @@ var reservedSlugs = map[string]bool{
 	"settings": true,
 }
 
-var slugPattern = regexp.MustCompile(`^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$`)
+// 允许中文、英文、数字、点和中划线（Slug 内部不允许空格，符合原测试预期）
+var slugPattern = regexp.MustCompile(`^[\p{Han}a-zA-Z0-9\.]+(-[\p{Han}a-zA-Z0-9\.]+)*$`)
+var hanRegex = regexp.MustCompile(`\p{Han}`)
 
 type SlugService struct {
 }
@@ -34,73 +36,86 @@ func NewSlugService() *SlugService {
 }
 
 // GenerateUniqueChildSlug returns a slug that is both valid and unique under the given parent.
-// Use this when creating or renaming a page in the actual tree, where sibling collisions matter.
 func (s *SlugService) GenerateUniqueChildSlug(parent *PageNode, currentID, desired string) string {
-	slug := normalizeSlug(desired)
-	original := slug
+	slugStr := normalizeSlug(desired)
+	original := slugStr
 	i := 1
 
-	for hasSlugConflict(parent, currentID, slug) || s.IsValidSlug(slug) != nil {
-		slug = fmt.Sprintf("%s-%d", original, i)
+	for hasSlugConflict(parent, currentID, slugStr) || s.IsValidSlug(slugStr) != nil {
+		slugStr = fmt.Sprintf("%s-%d", original, i)
 		i++
 	}
 
-	return slug
+	return slugStr
 }
 
-// IsValidSlug checks if the slug is valid according to our rules
-// Rules:
-// - Must not be empty
-// - Must not be a reserved slug (case-insensitive)
-// - Must contain only letters, numbers and hyphens
-// - Must not start or end with a hyphen
-func (s *SlugService) IsValidSlug(slug string) error {
-	if slug == "" {
+func (s *SlugService) IsValidSlug(slugStr string) error {
+	if slugStr == "" {
 		return errors.New("slug must not be empty")
 	}
 
-	// Check for reserved slugs (case-insensitive)
-	lowerSlug := strings.ToLower(slug)
+	lowerSlug := strings.ToLower(slugStr)
 	if reservedSlugs[lowerSlug] {
-		return fmt.Errorf("slug '%s' is reserved", slug)
+		return fmt.Errorf("slug '%s' is reserved", slugStr)
 	}
 
-	if !slugPattern.MatchString(slug) {
-		return errors.New("slug must contain only letters, numbers and hyphens")
+	if !slugPattern.MatchString(slugStr) {
+		return errors.New("slug must contain only letters, numbers, Chinese characters, dots and hyphens")
 	}
 
-	if strings.HasPrefix(slug, "-") || strings.HasSuffix(slug, "-") {
+	if strings.HasPrefix(slugStr, "-") || strings.HasSuffix(slugStr, "-") {
 		return errors.New("slug must not start or end with a hyphen")
 	}
 
 	return nil
 }
 
-// GenerateValidSlug returns the first valid slug for the desired value.
-// Unlike GenerateUniqueChildSlug, this only enforces slug rules and reserved words.
-// It does not check for collisions in the tree because no parent context is involved.
 func (s *SlugService) GenerateValidSlug(desired string) string {
-	slug := normalizeSlug(desired)
-	if slug == "" {
+	slugStr := normalizeSlug(desired)
+	if slugStr == "" {
 		return ""
 	}
 
-	original := slug
+	original := slugStr
 	i := 1
-	for s.IsValidSlug(slug) != nil {
-		slug = fmt.Sprintf("%s-%d", original, i)
+	for s.IsValidSlug(slugStr) != nil {
+		slugStr = fmt.Sprintf("%s-%d", original, i)
 		i++
 	}
 
-	return slug
+	return slugStr
 }
 
-// normalizeSlug creates a URL-friendly slug (can be improved)
+// normalizeSlug 混合策略：无中文时走 slug.Make（兼容欧文测试），有中文时保留中文不转拼音
 func normalizeSlug(title string) string {
-	return slug.Make(strings.ReplaceAll(title, "_", "-"))
+	title = strings.ReplaceAll(title, "_", "-")
+
+	// 如果没有中文字符，直接使用原有的 slug.Make 以兼容所有英文/欧洲语言测试
+	if !hanRegex.MatchString(title) {
+		return slug.Make(title)
+	}
+
+	// 包含中文时：保留中文、小写字母、数字、点、中划线，空格转连字符
+	var sb strings.Builder
+	for _, r := range title {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			sb.WriteRune(r + 32)
+		case r == ' ' || r == '\t':
+			sb.WriteRune('-')
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '.' || (r >= 0x4e00 && r <= 0x9fa5):
+			sb.WriteRune(r)
+		}
+	}
+
+	result := sb.String()
+	for strings.Contains(result, "--") {
+		result = strings.ReplaceAll(result, "--", "-")
+	}
+	result = strings.Trim(result, " .-")
+	return result
 }
 
-// Checks if the given slug already exists among parent's children
 func hasSlugConflict(parent *PageNode, currentID string, slug string) bool {
 	for _, child := range parent.Children {
 		if strings.EqualFold(child.Slug, slug) && child.ID != currentID {
@@ -114,14 +129,11 @@ func (s *SlugService) NormalizePath(path string, validate bool) (string, error) 
 	segments := make([]string, 0)
 
 	for _, segment := range strings.Split(path, string("/")) {
-
 		if segment == "" {
 			continue
 		}
 
 		if validate {
-			// normalize first and then validate
-			// the validation will ensure that the segment is a proper slug
 			seg := normalizeSlug(segment)
 			if err := s.IsValidSlug(seg); err != nil {
 				return "", fmt.Errorf("segment '%s' is not a valid slug: %v", segment, err)
@@ -141,8 +153,6 @@ func (s *SlugService) NormalizeFilename(filename string) string {
 	return normalizeSlug(base) + ext
 }
 
-// NormalizePathToValidSlugs converts a slash-separated source path into valid route segments.
-// This is used by imports before pages exist in the tree, so it must not depend on sibling lookups.
 func (s *SlugService) NormalizePathToValidSlugs(value string) (string, error) {
 	segments := make([]string, 0)
 
@@ -161,8 +171,6 @@ func (s *SlugService) NormalizePathToValidSlugs(value string) (string, error) {
 	return strings.Join(segments, "/"), nil
 }
 
-// NormalizeFilenameToValidSlug normalizes the basename of a file into a valid page slug
-// while keeping the original extension intact.
 func (s *SlugService) NormalizeFilenameToValidSlug(filename string) (string, error) {
 	ext := filepath.Ext(filename)
 	base := filename[:len(filename)-len(ext)]
@@ -180,7 +188,6 @@ func (s *SlugService) GenerateUniqueFilename(existing []string, desired string) 
 	name := slugged + ext
 	i := 1
 
-	// Check conflicts in existing list
 	conflicts := make(map[string]bool)
 	for _, f := range existing {
 		conflicts[f] = true

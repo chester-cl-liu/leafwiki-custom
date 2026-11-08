@@ -73,6 +73,16 @@ func extractHeadings(src string) string {
 	return excerpt.PlainTextFromMarkdown(buf.String())
 }
 
+// 中文检测函数
+func containsChinese(str string) bool {
+	for _, r := range str {
+		if r >= 0x4e00 && r <= 0x9fae {
+			return true
+		}
+	}
+	return false
+}
+
 func buildFuzzyQuery(q string) string {
 	q = strings.TrimSpace(q)
 	if q == "" {
@@ -434,7 +444,10 @@ func (s *SQLiteIndex) Search(query string, pageIDs []string, offset, limit int) 
 	err := s.withDBRead(func(db *sql.DB) error {
 		var total int
 		whereClause, whereArgs := buildSearchWhereClause(query, ftsQuery, pageIDs)
-
+		
+		// 只有在非空且不包含中文时才启用 FTS 高亮和排序
+		hasFTSQuery := query != "" && !containsChinese(query)
+		
 		countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM pages WHERE %s;`, whereClause)
 		if err := db.QueryRow(countQuery, whereArgs...).Scan(&total); err != nil {
 			return err
@@ -455,11 +468,11 @@ func (s *SQLiteIndex) Search(query string, pageIDs []string, offset, limit int) 
 		ORDER BY %s
 		LIMIT ? OFFSET ?;
 	`,
-			searchTitleExpr(query != ""),
-			searchExcerptExpr(query != ""),
-			searchRankExpr(query != ""),
+			searchTitleExpr(hasFTSQuery),
+			searchExcerptExpr(hasFTSQuery),
+			searchRankExpr(hasFTSQuery),
 			whereClause,
-			searchOrderByExpr(query != ""),
+			searchOrderByExpr(hasFTSQuery),
 		)
 
 		queryArgs := append(append([]interface{}{}, whereArgs...), limit, offset)
@@ -527,12 +540,13 @@ func (s *SQLiteIndex) SearchPageIDs(query string, pageIDs []string) ([]string, e
 
 	err := s.withDBRead(func(db *sql.DB) error {
 		whereClause, whereArgs := buildSearchWhereClause(query, ftsQuery, pageIDs)
+		hasFTSQuery := query != "" && !containsChinese(query)
 		searchQuery := fmt.Sprintf(`
 		SELECT pageID, %s AS bm25_score
 		FROM pages
 		WHERE %s
 		ORDER BY %s;
-	`, searchRankExpr(query != ""), whereClause, searchOrderByExpr(query != ""))
+	`, searchRankExpr(hasFTSQuery), whereClause, searchOrderByExpr(hasFTSQuery))
 
 		rows, err := db.Query(searchQuery, whereArgs...)
 		if err != nil {
@@ -559,7 +573,7 @@ func (s *SQLiteIndex) SearchPageIDs(query string, pageIDs []string) ([]string, e
 	return result, err
 }
 
-func buildSearchWhereClause(query string, ftsQuery string, pageIDs []string) (string, []interface{}) {
+/* func buildSearchWhereClause(query string, ftsQuery string, pageIDs []string) (string, []interface{}) {
 	clauses := make([]string, 0, 2)
 	args := make([]interface{}, 0, 1+len(pageIDs))
 
@@ -577,7 +591,35 @@ func buildSearchWhereClause(query string, ftsQuery string, pageIDs []string) (st
 	}
 
 	return strings.Join(clauses, " AND "), args
+} */
+// 调整对中文查询的处理逻辑，使用 LIKE 模糊查询覆盖标题、标题头和内容
+func buildSearchWhereClause(query string, ftsQuery string, pageIDs []string) (string, []interface{}) {
+	clauses := make([]string, 0, 2)
+	args := make([]interface{}, 0, 1+len(pageIDs))
+
+	if query != "" {
+		if containsChinese(query) {
+			// 如果包含中文，使用 LIKE 模糊查询覆盖标题、标题头和内容
+			clauses = append(clauses, "(title LIKE ? OR headings LIKE ? OR content LIKE ?)")
+			likePattern := "%" + query + "%"
+			args = append(args, likePattern, likePattern, likePattern)
+		} else {
+			clauses = append(clauses, "pages MATCH ?")
+			args = append(args, ftsQuery)
+		}
+	}
+
+	if len(pageIDs) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(pageIDs)), ",")
+		clauses = append(clauses, fmt.Sprintf("pageID IN (%s)", placeholders))
+		for _, pageID := range pageIDs {
+			args = append(args, pageID)
+		}
+	}
+
+	return strings.Join(clauses, " AND "), args
 }
+
 
 func searchTitleExpr(hasQuery bool) string {
 	if hasQuery {

@@ -27,7 +27,8 @@ var frontend embed.FS
 
 // EmbedFrontend is a flag to enable or disable embedding the frontend.
 // Set to "true" at build time to embed the SPA.
-var EmbedFrontend = "false"
+//var EmbedFrontend = "false"
+var EmbedFrontend = "true"
 
 // Environment controls gin's run mode ("production" → ReleaseMode).
 var Environment = "development"
