@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"net/url"
 	"net/http"
 	"strconv"
 	"strings"
@@ -169,7 +170,7 @@ func (r *Routes) handleGetPage(c *gin.Context) {
 	r.respondPage(c, http.StatusOK, out.Page)
 }
 
-func (r *Routes) handleGetByPath(c *gin.Context) {
+/*func (r *Routes) handleGetByPath(c *gin.Context) {
 	routePath := strings.TrimSpace(c.Query("path"))
 	if routePath == "" {
 		respondWithPageStatusError(c, http.StatusBadRequest, ErrCodePageMissingPath, "Missing path", "missing path")
@@ -180,6 +181,34 @@ func (r *Routes) handleGetByPath(c *gin.Context) {
 		respondWithPageError(c, err)
 		return
 	}
+	depth := 0
+	if out.Page.Kind == tree.NodeKindSection {
+		depth = 1
+	}
+	r.respondPageWithDepth(c, http.StatusOK, out.Page, depth)
+}*/
+func (r *Routes) handleGetByPath(c *gin.Context) {
+	rawPath := c.Query("path")
+
+	// 1. 显式进行 URL 解码，确保中文转义字符（如 %E6%88%AA%E5%9B%BE）还原为真实中文
+	decodedPath, err := url.QueryUnescape(rawPath)
+	if err != nil {
+		decodedPath = rawPath // 解码失败时退回原字符串
+	}
+
+	routePath := strings.TrimSpace(decodedPath)
+	if routePath == "" {
+		respondWithPageStatusError(c, http.StatusBadRequest, ErrCodePageMissingPath, "Missing path", "missing path")
+		return
+	}
+
+	// 2. 将干净的中文路径传入 FindByPath 执行查找
+	out, err := r.findByPath.Execute(c.Request.Context(), FindByPathInput{RoutePath: routePath})
+	if err != nil {
+		respondWithPageError(c, err)
+		return
+	}
+	
 	depth := 0
 	if out.Page.Kind == tree.NodeKindSection {
 		depth = 1
