@@ -51,7 +51,7 @@ jobs:
 
       - name: Rebase
         id: rebase
-        uses: peter-evans/rebase@e4945786f7ca41fe6e101cead4395f5489593943 # v4.0.0
+        uses: peter-evans/rebase@fc1a4df16a02511e873008a0d685d149942af704 # v4.1.2
         with:
           head: ${{ steps.pr.outputs.head }}
 
